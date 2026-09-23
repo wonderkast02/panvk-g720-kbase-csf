@@ -5244,6 +5244,8 @@ launch_indirect_draw_vertex(
                        shader_remapped_sysval_offset(
                           vs, sysval_offset(graphics, vs.base_instance)));
          }
+
+         cs_flush_stores(b);
       }
 
       /* NIR expects zero-based instance ID, but even if it did have an
