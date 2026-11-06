@@ -169,12 +169,7 @@ panvk_per_arch(CreateDescriptorSetLayout)(
          binding_layout->flags = sorted_binding_flags[i];
       }
 
-      if (binding_layout->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
-         binding_layout->desc_count =
-            panvk_get_iub_desc_count(binding->descriptorCount);
-      } else {
-         binding_layout->desc_count = binding->descriptorCount;
-      }
+      binding_layout->desc_count = binding->descriptorCount;
 
       if (is_texture(binding_layout->type))
          binding_layout->textures_per_desc = 1;
@@ -207,8 +202,11 @@ panvk_per_arch(CreateDescriptorSetLayout)(
          dyn_buf_idx += binding_layout->desc_count;
       } else {
          binding_layout->desc_idx = desc_idx;
-         desc_idx += panvk_get_desc_stride(binding_layout) *
-                     binding_layout->desc_count;
+         if (binding_layout->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
+            desc_idx += panvk_get_iub_desc_count(binding_layout->desc_count);
+         else
+            desc_idx += panvk_get_desc_stride(binding_layout) *
+                        binding_layout->desc_count;
       }
    }
 
