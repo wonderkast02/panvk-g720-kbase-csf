@@ -148,6 +148,10 @@ panvk_per_arch(CreateDescriptorSetLayout)(
    layout->bindings = binding_layouts;
    layout->binding_count = num_bindings;
 
+   const bool for_descriptor_buffers =
+      pCreateInfo->flags &
+      VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+
    unsigned desc_idx = 0;
    unsigned dyn_buf_idx = 0;
    uint32_t dyn_ssbos = 0;
@@ -185,6 +189,14 @@ panvk_per_arch(CreateDescriptorSetLayout)(
             VK_FROM_HANDLE(panvk_sampler, sampler,
                            binding->pImmutableSamplers[j]);
             set_immutable_sampler(binding_layout, j, sampler);
+         }
+         /* with descriptor buffers, samplers_per_desc == textures_per_desc
+          * because of striding rules for combined image samplers. */
+         if (for_descriptor_buffers &&
+             binding_layout->type ==
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            binding_layout->samplers_per_desc =
+               binding_layout->textures_per_desc;
          }
       }
 
