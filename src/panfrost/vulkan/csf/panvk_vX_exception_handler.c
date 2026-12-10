@@ -75,6 +75,14 @@ copy_fbd(struct cs_builder *b, bool has_zs_ext, uint32_t rt_count,
                 14 * sizeof(uint32_t));
    cs_store(b, cs_scratch_reg_tuple(b, 0, 8), dst, BITFIELD_MASK(8),
             8 * sizeof(uint32_t));
+
+#if PAN_ARCH >= 11
+   /* Copy VRS Image Rate and VRS Image Plane fields. */
+   const unsigned vrs_offset = 16 * sizeof(uint32_t);
+   struct cs_index vrs = cs_scratch_reg64(b, 0);
+   cs_load64_to(b, vrs, src_other, vrs_offset);
+   cs_store64(b, vrs, dst, vrs_offset);
+#endif
 #endif
 
    if (has_zs_ext) {
@@ -202,6 +210,7 @@ generate_tiler_oom_handler(struct panvk_device *dev,
 
          copy_fbd(&b, has_zs_ext, rt_count, current_fbd_ptr_reg, ir_descs_ptr,
                   scratch_fbd_ptr_reg);
+         cs_flush_stores(&b);
 
 #if PAN_ARCH >= 14
          /* Emit the scratch fbd layer state. */
@@ -278,6 +287,7 @@ generate_tiler_oom_handler(struct panvk_device *dev,
 
       /* We need to flush the texture caches so future preloads see the new
        * content. */
+      cs_move32_to(&b, flush_id, 0);
       cs_flush_caches(&b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
                       MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, flush_id,
                       cs_defer(SB_IMM_MASK, SB_ID(IMM_FLUSH)));

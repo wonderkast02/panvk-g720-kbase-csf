@@ -19,7 +19,11 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
 
 struct fallback_gralloc {
    struct u_gralloc base;
@@ -68,20 +72,66 @@ static struct panvk_v19_mapper *panvk_v19_mapper_ptr;
 static void *panvk_v19_mapper_so;
 static int panvk_v19_mapper_status = -ENOTSUP;
 
+/*
+ * The IMapper 5 (AIMapper stable-C) library is mapper.<suffix>.so, where
+ * the suffix is the vendor's: "mediatek" on Dimensity, "pixel" on Google's
+ * Tensor (issue #10), "qti" on Snapdragon, and the value of
+ * ro.hardware.gralloc on many others. Try the property first, then the
+ * known suffixes; MediaTek stays the first fixed one, as before.
+ */
+#define PANVK_V19_MAX_SUFFIXES 8
+#if defined(__ANDROID__)
+#define PANVK_V19_PROP_SIZE PROP_VALUE_MAX
+#else
+#define PANVK_V19_PROP_SIZE 92
+#endif
+
+static unsigned
+panvk_v19_mapper_suffixes(const char **out, char *prop_buf, size_t prop_buf_size)
+{
+   static const char *const known[] = { "mediatek", "pixel", "default", "qti", "arm",
+                                         "exynos" };
+   unsigned n = 0;
+#if defined(__ANDROID__)
+   if (prop_buf_size >= PROP_VALUE_MAX &&
+       __system_property_get("ro.hardware.gralloc", prop_buf) > 0 &&
+       strchr(prop_buf, '/') == NULL)
+      out[n++] = prop_buf;
+#else
+   (void)prop_buf;
+   (void)prop_buf_size;
+#endif
+   for (unsigned i = 0; i < ARRAY_SIZE(known) && n < PANVK_V19_MAX_SUFFIXES; i++) {
+      if (n && out[0] == prop_buf && strcmp(prop_buf, known[i]) == 0)
+         continue;
+      out[n++] = known[i];
+   }
+   return n;
+}
+
 static void
 panvk_v19_mapper_init_once(void)
 {
    void *so = NULL;
    const char *how = "NONE";
+   const char *suffix = NULL;
+   const char *suffixes[PANVK_V19_MAX_SUFFIXES];
+   char prop[PANVK_V19_PROP_SIZE];
+   prop[0] = '\0';
+   const unsigned n_suffixes = panvk_v19_mapper_suffixes(suffixes, prop, sizeof(prop));
+
    void *bn = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_LOCAL);
    if (!bn)
       bn = dlopen("/system/lib64/libbinder_ndk.so", RTLD_NOW | RTLD_LOCAL);
    if (bn) {
       panvk_v19_open_passthrough_fn open_hal =
          (panvk_v19_open_passthrough_fn)dlsym(bn, "AServiceManager_openDeclaredPassthroughHal");
-      if (open_hal) {
-         so = open_hal("mapper", "mediatek", RTLD_NOW | RTLD_LOCAL);
-         if (so) how = "BINDER_PASSTHROUGH";
+      for (unsigned i = 0; open_hal && !so && i < n_suffixes; i++) {
+         so = open_hal("mapper", suffixes[i], RTLD_NOW | RTLD_LOCAL);
+         if (so) {
+            how = "BINDER_PASSTHROUGH";
+            suffix = suffixes[i];
+         }
       }
    }
    if (!so) {
@@ -91,21 +141,34 @@ panvk_v19_mapper_init_once(void)
       if (vs) {
          panvk_v19_load_sphal_fn load_sphal =
             (panvk_v19_load_sphal_fn)dlsym(vs, "android_load_sphal_library");
-         if (load_sphal) {
-            so = load_sphal("mapper.mediatek.so", RTLD_NOW | RTLD_LOCAL);
-            if (!so) so = load_sphal("/vendor/lib64/hw/mapper.mediatek.so", RTLD_NOW | RTLD_LOCAL);
-            if (so) how = "SPHAL";
+         for (unsigned i = 0; load_sphal && !so && i < n_suffixes; i++) {
+            char name[64], path[96];
+            snprintf(name, sizeof(name), "mapper.%s.so", suffixes[i]);
+            snprintf(path, sizeof(path), "/vendor/lib64/hw/%s", name);
+            so = load_sphal(name, RTLD_NOW | RTLD_LOCAL);
+            if (!so) so = load_sphal(path, RTLD_NOW | RTLD_LOCAL);
+            if (so) {
+               how = "SPHAL";
+               suffix = suffixes[i];
+            }
          }
       }
    }
-   if (!so) {
-      so = dlopen("/vendor/lib64/hw/mapper.mediatek.so", RTLD_NOW | RTLD_LOCAL);
-      if (so) how = "DIRECT";
+   for (unsigned i = 0; !so && i < n_suffixes; i++) {
+      char path[96];
+      snprintf(path, sizeof(path), "/vendor/lib64/hw/mapper.%s.so", suffixes[i]);
+      so = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+      if (so) {
+         how = "DIRECT";
+         suffix = suffixes[i];
+      }
    }
    if (!so) {
-      mesa_logw("[P0A-V19-FULLPLANE] mapper load failed");
+      mesa_logw("[P0A-V19-FULLPLANE] mapper load failed (tried %u suffixes, first '%s')",
+                n_suffixes, n_suffixes ? suffixes[0] : "");
       return;
    }
+   mesa_logi("[P0A-V19-FULLPLANE] mapper suffix '%s'", suffix ? suffix : "?");
    panvk_v19_load_mapper_fn load =
       (panvk_v19_load_mapper_fn)dlsym(so, "AIMapper_loadIMapper");
    if (!load) {
