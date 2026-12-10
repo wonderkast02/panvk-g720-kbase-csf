@@ -2446,8 +2446,10 @@ get_fb_descs(struct panvk_cmd_buffer *cmdbuf)
          uint32_t fn_idx = calc_fn_set_fbds_provoking_vertex_idx(cmdbuf);
          uint32_t fn_stride =
             dev->draw_ctx->fn_set_fbds_provoking_vertex_stride;
-         uint32_t fn_addr =
-            dev->draw_ctx->fns_bo->addr.dev + fn_idx * fn_stride;
+         /* 64-bit: on kbase, SAME_VA GPU addresses are above 4 GiB, and a
+          * truncated address makes the CS prefetcher fault (issue #9). */
+         uint64_t fn_addr =
+            dev->draw_ctx->fns_bo->addr.dev + (uint64_t)fn_idx * fn_stride;
          cs_move64_to(b, addr_reg, fn_addr);
          cs_move32_to(b, length_reg, fn_stride);
 
